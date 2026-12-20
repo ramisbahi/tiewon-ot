@@ -204,7 +204,7 @@ test('a failed primary ESPN request falls back to a fresh alternate scoreboard',
       hosts.push(new URL(String(url)).hostname);
       return hosts.length === 1 ? failure : Response.json({ events: [event()] });
     }) as typeof fetch);
-    assert.deepEqual(hosts, ['site.api.espn.com', 'site.web.api.espn.com']);
+    assert.deepEqual(hosts, ['site.web.api.espn.com', 'site.api.espn.com']);
     assert.equal(games[0].id, event().id);
   }
 });
@@ -220,4 +220,23 @@ test('verified outage receipts prevent repeated OT and final posts on recovery',
     assert.equal(store.gameHistory(g.id).lastTweetId, '2134765510910697693');
     assert.equal(store.blocked(now), false);
   } finally { store.close(); }
+});
+
+test('OT forecasts recover when only the summary endpoint fails', async () => {
+  const e = event();
+  const c = e.competitions[0];
+  c.status.period = 5;
+  const summary = {
+    header: { id: e.id, competitions: [c] },
+    drives: { current: {
+      id: '1', team: { abbreviation: 'DET' }, start: { period: { number: 5 }, clock: { displayValue: '10:00' } },
+      plays: [{ period: { number: 5 }, homeScore: 24, awayScore: 24, clock: { displayValue: '0:30' } }]
+    } }
+  };
+  const games = await fetchGames(now, (async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/scoreboard')) return Response.json({ events: [e] });
+    return url.hostname === 'site.web.api.espn.com' ? new Response('', { status: 403 }) : Response.json(summary);
+  }) as typeof fetch);
+  assert.equal(games[0].overtime?.firstPossession, 'away');
 });

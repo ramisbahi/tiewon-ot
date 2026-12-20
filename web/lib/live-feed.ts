@@ -104,17 +104,18 @@ async function getJson(url: string, request: typeof fetch) {
   if (!Number.isFinite(age) || age > 120) throw new FeedError('ESPN returned a stale cached response');
   return response.json();
 }
-async function scoreboard(request: typeof fetch, now: number) {
+// Start on the working scoreboard host. A fresh response still has to
+// pass the same validation, including the game and score checks for drives.
+const hosts = ['site.web.api.espn.com', 'site.api.espn.com'];
+async function fromEspn<T>(endpoint: string, request: typeof fetch, parse: (payload: unknown) => T) {
   const failures: string[] = [];
-  for (const host of ['site.api.espn.com', 'site.web.api.espn.com']) {
-    const url = new URL(ESPN_SCOREBOARD_URL);
+  for (const host of hosts) {
+    const url = new URL(endpoint);
     url.hostname = host;
-    url.searchParams.set('limit', '100');
     try {
-      const payload = await getJson(url.href, request);
-      const games = botGames(payload, now);
+      const result = parse(await getJson(url.href, request));
       if (failures.length) console.warn('ESPN fallback active:', failures.join('; '));
-      return { games, lines: pregameLines(payload, now) };
+      return result;
     } catch (error) {
       failures.push(host + ': ' + feedFailure(error));
     }
@@ -126,11 +127,21 @@ export async function fetchGames(now = Date.now(), request: typeof fetch = fetch
   // ESPN's NFL date-range query returns HTTP 400. The current scoreboard
   // includes the active week, including games that continue past UTC midnight.
   // botGames still checks kickoff age and provider status before accepting a game.
-  const { games, lines } = await scoreboard(request, now);
+  const { games, lines } = await fromEspn(`${ESPN_SCOREBOARD_URL}?limit=100`, request, payload => ({
+    games: botGames(payload, now), lines: pregameLines(payload, now)
+  }));
   capturePregame?.(lines);
   return Promise.all(games.map(async game => {
     if (!game.isLive || game.quarter <= 4 || game.seasonType === 'postseason' || !game.fieldStateReliable) return game;
-    try { return attachOvertimeContext(game, await getJson(`${ESPN_SUMMARY_URL}?event=${game.id}`, request)); }
-    catch { return game; } // OT confirmation still posts; incomplete forecasts are withheld.
+    try {
+      return await fromEspn(`${ESPN_SUMMARY_URL}?event=${game.id}`, request, payload => {
+        const enriched = attachOvertimeContext(game, payload);
+        if (!enriched.overtime) throw new FeedError('incomplete or mismatched drive context');
+        return enriched;
+      });
+    } catch (error) {
+      console.warn('OT context unavailable:', game.id, feedFailure(error));
+      return game; // OT confirmation still posts; incomplete forecasts are withheld.
+    }
   }));
 }
