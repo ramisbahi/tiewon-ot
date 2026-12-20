@@ -56,6 +56,7 @@ async function main() {
     console.log(JSON.stringify({ event: 'started', mode: config.live ? 'live' : 'dry-run', account: config.username, pollSeconds: config.pollSeconds }));
     const once = args.includes('--once') || fixtureIndex >= 0;
     let failures = 0;
+    let heartbeatAt = 0;
     do {
       const now = Date.now();
       let games;
@@ -74,7 +75,12 @@ async function main() {
         const published = await publishGames(games, store, config, (text, replyTo) => client!.post(text, replyTo), now);
         console.log(JSON.stringify({ event: 'poll', trackedGames: games.length, liveGames: games.filter(g => g.isLive).length, published, blocked: store.blocked(now) }));
         if (fixtureIndex < 0) {
-          try { await syncHistory(store); }
+          try {
+            const due = config.live && now - heartbeatAt >= 45000;
+            const poll = due ? { at: now, blocked: store.blocked(Date.now()), liveGames: games.filter(g => g.isLive).length } : undefined;
+            await syncHistory(store, process.env, fetch, poll);
+            if (due) heartbeatAt = now;
+          }
           catch { console.error('History sync unavailable; snapshots retained locally for retry.'); }
         }
       }

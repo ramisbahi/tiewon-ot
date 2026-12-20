@@ -15,6 +15,10 @@ export async function GET() {
   } catch { feedAvailable = false; console.error('ESPN board fetch failed'); }
   let saved: typeof current = [];
   try { saved = await recentGames(); } catch { historyAvailable = false; }
+  // A recent live sample synced from Railway also supplies the live board.
+  if (!feedAvailable && saved.some(s => s.game.isLive && s.updatedAt <= Date.now() && Date.now() - s.updatedAt < 90000)) {
+    feedAvailable = true;
+  }
   const ids = new Set(current.map(s => s.game.id));
   return Response.json({ games: [...current, ...saved.filter(s => !ids.has(s.game.id))], feedAvailable, historyAvailable, fetchedAt: Date.now() }, { headers: { 'Cache-Control': 'no-store' } });
 }

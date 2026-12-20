@@ -7,3 +7,7 @@ export const snapshots = sqliteTable('snapshots', {
   id: text('id').primaryKey(), gameId: text('game_id').notNull(), observedAt: integer('observed_at').notNull(),
   payload: text('payload').notNull(),
 }, table => [index('idx_snapshots_game_time').on(table.gameId, table.observedAt)]);
+export const workerHealth = sqliteTable('worker_health', {
+  id: integer('id').primaryKey(), observedAt: integer('observed_at').notNull(),
+  blocked: integer('blocked').notNull(), liveGames: integer('live_games').notNull(),
+});
