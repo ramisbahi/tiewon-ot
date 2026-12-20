@@ -1,0 +1,37 @@
+name: TieWon posting health
+on:
+  schedule:
+    - cron: '3-59/5 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tiewon-health.yml']
+
+permissions: {}
+concurrency: tiewon-health
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify successful polls and unblocked X delivery
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request
+          for attempt in range(3):
+              try:
+                  url = 'https://tiewon.sbahirami.chatgpt.site/api/health'
+                  with urllib.request.urlopen(url, timeout=12) as response:
+                      data = json.load(response)
+                  age = time.time() - data["lastPoll"]/1000
+                  if data["status"] == "ok" and -60 <= age <= 180:
+                      print(f"Posting enabled. Poll age: {age:.0f}s")
+                      break
+              except Exception as exc:
+                  print(type(exc).__name__)
+              if attempt < 2:
+                  time.sleep(15)
+          else:
+              raise SystemExit("TieWon poll overdue, posting blocked or monitor unavailable. Check https://tiewon.sbahirami.chatgpt.site/api/health and Railway tiewon-bot logs.")
+          PY
