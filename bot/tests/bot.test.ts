@@ -119,7 +119,7 @@ test('policy keeps predictions out of early/demo/incomplete states and closes fo
 });
 
 test('generated forecasts and outcomes fit conservative X text limits', () => {
-  for (const g of [game(), game({ quarter: 5 }), game({ isLive: false, homeScore: 27 })]) {
+  for (const g of [game(), game({ quarter: 5 }), game({ quarter: 5, isLive: false }), game({ isLive: false, homeScore: 27 })]) {
     const p = nextPost(g, { ...EMPTY_HISTORY, followed: true, q4Milestone: .20 }, .95)!;
     assert.ok(postTextWeight(p.text) <= 280);
     assert.doesNotThrow(() => validatePostText(p.text));
@@ -195,4 +195,29 @@ test('account mismatch and API errors do not expose credentials or response text
   await assert.rejects(mismatch.verifyAccount('NFL_TieWon'), /do not belong/);
   const rejected = new XClient(keys, (async () => new Response('fake-secret', { status: 403 })) as typeof fetch);
   await assert.rejects(rejected.post('Test'), (error: Error) => error.message === 'X API returned HTTP 403');
+});
+
+test('a failed primary ESPN request falls back to a fresh alternate scoreboard', async () => {
+  for (const failure of [new Response('', { status: 503 }), Response.json({}), Response.json({ events: [] }, { headers: { age: '500' } })]) {
+    const hosts: string[] = [];
+    const games = await fetchGames(now, (async url => {
+      hosts.push(new URL(String(url)).hostname);
+      return hosts.length === 1 ? failure : Response.json({ events: [event()] });
+    }) as typeof fetch);
+    assert.deepEqual(hosts, ['site.api.espn.com', 'site.web.api.espn.com']);
+    assert.equal(games[0].id, event().id);
+  }
+});
+
+test('verified outage receipts prevent repeated OT and final posts on recovery', async () => {
+  const store = new Store(':memory:', 'live');
+  try {
+    store.importOutageReceipts();
+    store.importOutageReceipts();
+    assert.equal(store.history().length, 2);
+    const g = game({ id: '401873128', quarter: 5, homeTeam: 'PIT', awayTeam: 'BAL', homeScore: 13, awayScore: 13 });
+    assert.equal(await publishGames([g, { ...g, isLive: false }], store, { ...config, live: true }, async () => assert.fail('duplicate'), now, noop), 0);
+    assert.equal(store.gameHistory(g.id).lastTweetId, '2134765510910697693');
+    assert.equal(store.blocked(now), false);
+  } finally { store.close(); }
 });

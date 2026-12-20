@@ -39,6 +39,15 @@ export class Store {
       throw new Error('Database mode mismatch: live and dry-run must use separate databases');
     }
   }
+  // Verified standalone posts made while the production scoreboard was down.
+  // Never overwrite a delivery in progress or an existing receipt.
+  importOutageReceipts() {
+    if (this.setting('mode') !== 'live') return;
+    const insert = this.db.prepare(`INSERT INTO posts (key,game_id,kind,text,probability,created_at,status,tweet_id)
+      VALUES (?, '401873128', ?, ?, ?, ?, 'sent', ?) ON CONFLICT(key) DO NOTHING`);
+    insert.run('401873128:overtime', 'overtime', "🚨🚨🚨 NUCLEAR TieWatch 🇹🇭⌚️ ‼️\n\nRavens 13 - Steelers 13 with 0:03 left in OT.\n\nOur model gave a tie a 7.05% chance entering OT. Both teams punted. Now we're rooting for the clock. ⏳\n\n#BALvsPIT #TieWon", -1, 1797802638867, '2134765109868106224');
+    insert.run('401873128:final', 'final', "🇹🇼🇹🇼🇹🇼 TIEWON DELIVERED!!! 🇹🇼🇹🇼🇹🇼\n\nRavens 13 - Steelers 13 | FINAL / OT\n\nThree OT punts. One last incompletion. After 70 minutes of AFC North football... NOBODY WINS. WE DO. 🎉🇹🇼🇹🇼🇹🇼\n\nJust a 7.05% shot at the start of OT!\n\n#BALvsPIT #TieWon", 1, 1797802734483, '2134765510910697693');
+  }
   savePregame(lines: PregameLine[]) {
     for (const line of lines) this.db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(`pregame:${line.gameId}`,JSON.stringify(line));
   }

@@ -17,7 +17,7 @@ function seconds(v: unknown) {
 
 export function botGames(payload: unknown, now = Date.now()): BotGame[] {
   const events = record(payload).events;
-  if (!Array.isArray(events)) throw new Error('Invalid ESPN scoreboard: events missing');
+  if (!Array.isArray(events)) throw new FeedError('Invalid ESPN scoreboard: events missing');
   const games: BotGame[] = [];
   for (const raw of events) {
     const event = record(raw);
@@ -88,20 +88,47 @@ export function attachOvertimeContext(game: BotGame, payload: unknown): BotGame 
   return { ...game, overtime: { completed, firstPossession: first, source: 'espn-drives', ...(firstDriveOutcome ? { firstDriveOutcome } : {}) } };
 }
 
+class FeedError extends Error {}
+export function feedFailure(error: unknown): string {
+  if (error instanceof FeedError) return error.message;
+  if (error instanceof SyntaxError) return 'invalid JSON';
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
+  const code = record(record(error).cause).code ?? record(error).code;
+  return typeof code === 'string' && /^[A-Z0-9_]{2,45}$/.test(code) ? code : 'network or parsing failure';
+}
+
 async function getJson(url: string, request: typeof fetch) {
-  const response = await request(url, { signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
-  if (!response.ok) throw new Error(`ESPN returned HTTP ${response.status}`);
+  const response = await request(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000), cache: 'no-store', redirect: 'error' });
+  if (!response.ok) throw new FeedError(`ESPN returned HTTP ${response.status}`);
   const age = Number(response.headers.get('age') ?? 0);
-  if (!Number.isFinite(age) || age > 120) throw new Error('ESPN returned a stale cached response');
+  if (!Number.isFinite(age) || age > 120) throw new FeedError('ESPN returned a stale cached response');
   return response.json();
 }
+async function scoreboard(request: typeof fetch, now: number) {
+  const failures: string[] = [];
+  for (const host of ['site.api.espn.com', 'site.web.api.espn.com']) {
+    const url = new URL(ESPN_SCOREBOARD_URL);
+    url.hostname = host;
+    url.searchParams.set('limit', '100');
+    try {
+      const payload = await getJson(url.href, request);
+      const games = botGames(payload, now);
+      if (failures.length) console.warn('ESPN fallback active:', failures.join('; '));
+      return { games, lines: pregameLines(payload, now) };
+    } catch (error) {
+      failures.push(host + ': ' + feedFailure(error));
+    }
+  }
+  throw new FeedError(failures.join('; '));
+}
+
 export async function fetchGames(now = Date.now(), request: typeof fetch = fetch, capturePregame?: (lines: PregameLine[]) => void): Promise<BotGame[]> {
   // ESPN's NFL date-range query returns HTTP 400. The current scoreboard
   // includes the active week, including games that continue past UTC midnight.
   // botGames still checks kickoff age and provider status before accepting a game.
-  const payload = await getJson(`${ESPN_SCOREBOARD_URL}?limit=100`, request);
-  capturePregame?.(pregameLines(payload, now));
-  return Promise.all(botGames(payload, now).map(async game => {
+  const { games, lines } = await scoreboard(request, now);
+  capturePregame?.(lines);
+  return Promise.all(games.map(async game => {
     if (!game.isLive || game.quarter <= 4 || game.seasonType === 'postseason' || !game.fieldStateReliable) return game;
     try { return attachOvertimeContext(game, await getJson(`${ESPN_SUMMARY_URL}?event=${game.id}`, request)); }
     catch { return game; } // OT confirmation still posts; incomplete forecasts are withheld.

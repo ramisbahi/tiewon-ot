@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readConfig } from './config';
 import { credentials, XClient } from './x-client';
 import { botGames, fetchGames } from './feed';
+import { feedFailure } from '../web/lib/live-feed';
 import { Store } from './store';
 import { CONNECTION_TEST, publishGames, publishPost } from './engine';
 import { publishWelcome } from './welcome';
@@ -38,7 +39,10 @@ async function main() {
       return;
     }
     const client = config.live ? new XClient(credentials()) : undefined;
-    if (client) await client.verifyAccount(config.username);
+    if (client) {
+      const username = await client.verifyAccount(config.username);
+      if (username.toLowerCase() === 'nfl_tiewon') store.importOutageReceipts();
+    }
     if (command === '--welcome-post') {
       const result = await publishWelcome(store, config, (text, replyTo) => client!.post(text, replyTo));
       console.log(JSON.stringify({ event: 'welcome-thread', mode: config.live ? 'live' : 'dry-run', ...result, blocked: store.blocked(Date.now()) }));
@@ -60,21 +64,22 @@ async function main() {
           ? botGames(JSON.parse(readFileSync(args[fixtureIndex + 1], 'utf8')), now)
           : await fetchGames(now, fetch, lines => store.savePregame(lines));
         failures = 0;
-      } catch {
-        if (once) throw new Error('Could not load a valid, fresh ESPN scoreboard');
+      } catch (error) {
+        const reason = feedFailure(error);
+        if (once) throw new Error('Could not load a valid, fresh ESPN scoreboard: ' + reason);
         failures++;
-        console.error('ESPN unavailable or invalid; no posts sent. Retrying with backoff.');
+        console.error(JSON.stringify({ event: 'poll_failed', reason, failures }));
       }
       if (games) {
         const published = await publishGames(games, store, config, (text, replyTo) => client!.post(text, replyTo), now);
-        console.log(JSON.stringify({ event: 'poll', trackedGames: games.length, published, blocked: store.blocked(now) }));
+        console.log(JSON.stringify({ event: 'poll', trackedGames: games.length, liveGames: games.filter(g => g.isLive).length, published, blocked: store.blocked(now) }));
         if (fixtureIndex < 0) {
           try { await syncHistory(store); }
           catch { console.error('History sync unavailable; snapshots retained locally for retry.'); }
         }
       }
       if (once || shutdown.signal.aborted) break;
-      const delay = Math.min(900, config.pollSeconds * 2 ** Math.min(failures, 5));
+      const delay = Math.min(Math.max(60, config.pollSeconds), config.pollSeconds * 2 ** Math.min(failures, 2));
       await sleep(delay * 1000, undefined, { signal: shutdown.signal }).catch((error: Error) => {
         if (error.name !== 'AbortError') throw error;
       });
